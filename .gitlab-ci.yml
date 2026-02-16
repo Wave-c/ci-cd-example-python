@@ -1,0 +1,79 @@
+stages:
+  - test
+  - build
+  - deploy_staging
+  - deploy_prod
+
+variables:
+  IMAGE_TAG: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA
+
+# ======================
+# 1️⃣ TEST
+# ======================
+test:
+  stage: test
+  image: python:3.11
+  script:
+    - pip install -r requirements.txt pytest
+    - pytest
+  only:
+    - merge_requests
+    - develop
+    - main
+
+# ======================
+# 2️⃣ BUILD IMAGE
+# ======================
+build:
+  stage: build
+  image: docker:25
+  services:
+    - docker:25-dind
+  script:
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    - docker build -t $IMAGE_TAG .
+    - docker push $IMAGE_TAG
+  only:
+    - develop
+    - main
+
+# ======================
+# 3️⃣ DEPLOY STAGING
+# ======================
+deploy_staging:
+  stage: deploy_staging
+  only:
+    - develop
+  before_script:
+    - mkdir -p ~/.ssh
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
+    - chmod 600 ~/.ssh/id_ed25519
+    - ssh-keyscan -H $SSH_HOST_DEV >> ~/.ssh/known_hosts
+    - ssh $SSH_USER@$SSH_HOST_DEV "docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY"
+  script:
+    - ssh $SSH_USER@$SSH_HOST_DEV "
+        docker pull $IMAGE_TAG &&
+        docker stop $CONTAINER_NAME || true &&
+        docker rm $CONTAINER_NAME || true &&
+        docker run -d -p 8000:8000 --name $CONTAINER_NAME $IMAGE_TAG"
+
+# ======================
+# 4️⃣ DEPLOY PROD
+# ======================
+deploy_prod:
+  stage: deploy_prod
+  when: manual
+  only:
+    - main
+  before_script:
+    - mkdir -p ~/.ssh
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
+    - chmod 600 ~/.ssh/id_ed25519
+    - ssh-keyscan -H $SSH_HOST_PROD >> ~/.ssh/known_hosts
+    - ssh $SSH_USER@$SSH_HOST_PROD "docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY"
+  script:
+    - ssh $SSH_USER@$SSH_HOST_PROD "
+        docker pull $IMAGE_TAG &&
+        docker stop $CONTAINER_NAME || true &&
+        docker rm $CONTAINER_NAME || true &&
+        docker run -d -p 8000:8000 --name $CONTAINER_NAME $IMAGE_TAG"
